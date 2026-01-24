@@ -36,10 +36,10 @@ void foc_observer_update(float v_alpha, float v_beta, float i_alpha, float i_bet
 	case SAT_COMP_LAMBDA:
 		// Here we assume that the inductance drops by the same amount as the flux linkage. I have
 		// no idea if this is a valid or even a reasonable assumption.
-		if (conf_now->foc_observer_type >= FOC_OBSERVER_ORTEGA_LAMBDA_COMP ||
-				conf_now->foc_observer_type >= FOC_OBSERVER_MXLEMMING_LAMBDA_COMP ||
-				conf_now->foc_observer_type >= FOC_OBSERVER_MXV_LAMBDA_COMP ||
-				conf_now->foc_observer_type >= FOC_OBSERVER_MXV_LAMBDA_COMP_LIN) {
+		if (conf_now->foc_observer_type == FOC_OBSERVER_ORTEGA_LAMBDA_COMP ||
+				conf_now->foc_observer_type == FOC_OBSERVER_MXLEMMING_LAMBDA_COMP ||
+				conf_now->foc_observer_type == FOC_OBSERVER_MXV_LAMBDA_COMP ||
+				conf_now->foc_observer_type == FOC_OBSERVER_MXV_LAMBDA_COMP_LIN) {
 			L = L * (state->lambda_est / lambda);
 		}
 		break;
@@ -51,10 +51,10 @@ void foc_observer_update(float v_alpha, float v_beta, float i_alpha, float i_bet
 	} break;
 
 	case SAT_COMP_LAMBDA_AND_FACTOR: {
-		if (conf_now->foc_observer_type >= FOC_OBSERVER_ORTEGA_LAMBDA_COMP ||
-				conf_now->foc_observer_type >= FOC_OBSERVER_MXLEMMING_LAMBDA_COMP ||
-				conf_now->foc_observer_type >= FOC_OBSERVER_MXV_LAMBDA_COMP ||
-				conf_now->foc_observer_type >= FOC_OBSERVER_MXV_LAMBDA_COMP_LIN) {
+		if (conf_now->foc_observer_type == FOC_OBSERVER_ORTEGA_LAMBDA_COMP ||
+				conf_now->foc_observer_type == FOC_OBSERVER_MXLEMMING_LAMBDA_COMP ||
+				conf_now->foc_observer_type == FOC_OBSERVER_MXV_LAMBDA_COMP ||
+				conf_now->foc_observer_type == FOC_OBSERVER_MXV_LAMBDA_COMP_LIN) {
 			L = L * (state->lambda_est / lambda);
 		}
 		const float comp_fact = conf_now->foc_sat_comp * (motor->m_motor_state.i_abs_filter / conf_now->l_current_max);
@@ -70,13 +70,15 @@ void foc_observer_update(float v_alpha, float v_beta, float i_alpha, float i_bet
 		R = motor->m_res_temp_comp;
 	}
 
-	float ld_lq_diff = conf_now->foc_motor_ld_lq_diff;
-	float id = motor->m_motor_state.id;
-	float iq = motor->m_motor_state.iq;
+	const float ld_lq_diff = conf_now->foc_motor_ld_lq_diff;
+	const float id = motor->m_motor_state.id;
+	const float iq = motor->m_motor_state.iq;
 
-	// Adjust inductance for saliency.
-	if (fabsf(id) > 0.1 || fabsf(iq) > 0.1) {
-		L = L - ld_lq_diff / 2.0 + ld_lq_diff * SQ(iq) / (SQ(id) + SQ(iq));
+	// Adjust inductance for saliency. Use squared comparison to avoid fabsf.
+	const float id_sq = SQ(id);
+	const float iq_sq = SQ(iq);
+	if (id_sq > 0.01f || iq_sq > 0.01f) {
+		L = L - ld_lq_diff * 0.5f + ld_lq_diff * iq_sq / (id_sq + iq_sq);
 	}
 
 	float L_ia = L * i_alpha;
@@ -160,40 +162,50 @@ void foc_observer_update(float v_alpha, float v_beta, float i_alpha, float i_bet
 
 	case FOC_OBSERVER_MXV:
 	case FOC_OBSERVER_MXV_LAMBDA_COMP:
-	case FOC_OBSERVER_MXV_LAMBDA_COMP_LIN:
+	case FOC_OBSERVER_MXV_LAMBDA_COMP_LIN: {
 		state->x1 += (v_alpha - R_ia) * dt;
 		state->x2 += (v_beta - R_ib) * dt;
+
+		// Pre-compute flux components and squared magnitude (avoids redundant calculations)
+		const float flux_alpha = state->x1 - L_ia;
+		const float flux_beta = state->x2 - L_ib;
+		const float flux_sq = SQ(flux_alpha) + SQ(flux_beta);
 
 		if (conf_now->foc_observer_type == FOC_OBSERVER_MXV_LAMBDA_COMP ||
 				conf_now->foc_observer_type == FOC_OBSERVER_MXV_LAMBDA_COMP_LIN) {
 			if (conf_now->foc_observer_type == FOC_OBSERVER_MXV_LAMBDA_COMP_LIN) {
-				float mag = NORM2_f(state->x1 - L_ia, state->x2 - L_ib);
+				const float mag = sqrtf(flux_sq);
 				UTILS_LP_FAST(state->lambda_est, mag, 0.1 * gamma_half * dt * SQ(state->lambda_est));
 				utils_truncate_number(&(state->lambda_est), lambda * 0.3, lambda * 2.5);
 
 				if (mag > state->lambda_est) {
-					state->x1 = (state->x1 / mag) * state->lambda_est;
-					state->x2 = (state->x2 / mag) * state->lambda_est;
+					const float scale = state->lambda_est / mag;
+					state->x1 *= scale;
+					state->x2 *= scale;
 				}
-			} else if (conf_now->foc_observer_type == FOC_OBSERVER_MXV_LAMBDA_COMP) {
-				float err = SQ(state->lambda_est) - (SQ(state->x1 - L_ia) + SQ(state->x2 - L_ib));
+			} else { // FOC_OBSERVER_MXV_LAMBDA_COMP
+				const float err = SQ(state->lambda_est) - flux_sq;
 				state->lambda_est += 0.2 * gamma_half * state->lambda_est * -err * dt;
 				utils_truncate_number(&(state->lambda_est), lambda * 0.3, lambda * 2.5);
 
-				float mag = NORM2_f(state->x1 - L_ia, state->x2 - L_ib);
-				if (mag > state->lambda_est) {
-					state->x1 = (state->x1 / mag) * state->lambda_est;
-					state->x2 = (state->x2 / mag) * state->lambda_est;
+				// Compare squared values to avoid sqrt when not clamping
+				if (flux_sq > SQ(state->lambda_est)) {
+					const float mag = sqrtf(flux_sq);
+					const float scale = state->lambda_est / mag;
+					state->x1 *= scale;
+					state->x2 *= scale;
 				}
 			}
 		} else {
-			float mag = NORM2_f(state->x1 - L_ia, state->x2 - L_ib);
-			if (mag > lambda) {
-				state->x1 = (state->x1 / mag) * lambda;
-				state->x2 = (state->x2 / mag) * lambda;
+			// Compare squared values to avoid sqrt when not clamping
+			if (flux_sq > SQ(lambda)) {
+				const float mag = sqrtf(flux_sq);
+				const float scale = lambda / mag;
+				state->x1 *= scale;
+				state->x2 *= scale;
 			}
 		}
-		break;
+	} break;
 
 	default:
 		break;
@@ -370,7 +382,7 @@ void foc_svm(float alpha, float beta, float max_mod, uint32_t PWMFullDutyCycle,
 	}
 	}
 
-	int t_max = PWMFullDutyCycle * (1.0 - (1.0 - max_mod) * 0.5);
+	int t_max = PWMFullDutyCycle * (0.5f + 0.5f * max_mod);
 	utils_truncate_number_int(&tA, 0, t_max);
 	utils_truncate_number_int(&tB, 0, t_max);
 	utils_truncate_number_int(&tC, 0, t_max);
