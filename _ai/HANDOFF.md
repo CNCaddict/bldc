@@ -12,6 +12,7 @@ sensorless FOC loop and flux observers (run every ADC interrupt, ~10 kHz+) with 
   - SVM `t_max` expression simplified.
 - Not done: firmware not compiled or tested on hardware (cloud session has no ARM toolchain set up).
 - Not done: no pull request opened yet.
+- Note: `master` has only these `_ai/` handoff files. The FOC code changes are on `claude/optimize-foc-observers-eyers`, so check out that branch to continue the FOC work.
 
 ## Last Updated
 2026-12-15 02:07 UTC (Claude Code, cloud session). Added the `_ai/` memory system and recorded the FOC optimization work.
